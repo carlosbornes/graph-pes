@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 from typing import Callable, Final, Literal, cast
 
@@ -26,6 +27,7 @@ from graph_pes.models.components.distances import (
     get_distance_expansion,
 )
 from graph_pes.models.components.scaling import (
+    IrrepTensorScaler,
     LocalEnergiesScaler,
     LocalTensorScaler,
 )
@@ -36,6 +38,7 @@ from graph_pes.models.e3nn.mace_utils import (
     parse_irreps,
 )
 from graph_pes.models.e3nn.utils import (
+    GatedTPReadOut,
     LinearReadOut,
     LinearTPReadOut,
     NonLinearReadOut,
@@ -457,7 +460,7 @@ class _BaseTensorMACE(GraphTensorModel):
         # readout
         readout_width: int,
         # tensor related stuff
-        target_method: Literal["direct", "tensor_product"],
+        target_method: Literal["direct", "tensor_product", "gated_tp"],
         number_of_tps: int | None = None,
         target_tensor_irreps: str | None = None,
         irrep_tp: str | None = None,
@@ -473,9 +476,17 @@ class _BaseTensorMACE(GraphTensorModel):
         if o3.Irrep("0e") not in nodes.hidden_features:
             raise ValueError("MACE requires a `0e` hidden feature")
 
-        assert target_method in ["direct", "tensor_product"]
+        assert target_method in ["direct", "tensor_product", "gated_tp"]
         if target_method == "tensor_product":
             assert number_of_tps > 1 and number_of_tps % 2 == 0
+        if target_method == "gated_tp":
+            assert number_of_tps >= 4
+        else:
+            warnings.warn(
+                f'target_method="{target_method}" is not equivariant. '
+                'Use "gated_tp" (kept to load existing models).',
+                stacklevel=2,
+            )
 
         self.target_method = target_method
         self.irrep_tp = irrep_tp
@@ -520,7 +531,8 @@ class _BaseTensorMACE(GraphTensorModel):
                 use_sc=use_self_connection,
                 aggregation=neighbour_aggregation,
                 residual=use_residual,
-                final_layer=final_layer,
+                # gated_tp reads out from all the irreps of the last layer
+                final_layer=final_layer and target_method != "gated_tp",
                 output_irrep=self.irrep_tp,
                 is_pes=False,
             )
@@ -548,6 +560,25 @@ class _BaseTensorMACE(GraphTensorModel):
                     )
                 ],
             )
+        elif self.target_method == "gated_tp":
+            self.readouts: UniformModuleList[ReadOut] = UniformModuleList(
+                [
+                    GatedTPReadOut(
+                        nodes.hidden_irreps(),
+                        output_irreps=self.target_tensor_irreps,
+                        tp_channels=self.number_of_tps // 4,
+                    )
+                    for _ in range(layers - 1)
+                ]
+                + [
+                    GatedTPReadOut(
+                        self.layers[-1].irreps_out,
+                        output_irreps=self.target_tensor_irreps,
+                        tp_channels=self.number_of_tps // 4,
+                        hidden_dim=readout_width,
+                    )
+                ],
+            )
         elif self.target_method == "direct":
             self.readouts: UniformModuleList[ReadOut] = UniformModuleList(
                 [
@@ -568,7 +599,11 @@ class _BaseTensorMACE(GraphTensorModel):
 
         self.target_tensor_irreps = o3.Irreps(self.target_tensor_irreps)
         # TODO: do we need a scaler for the tensor properties
-        self.scaler = LocalTensorScaler(self.target_tensor_irreps.dim)
+        self.scaler = (
+            IrrepTensorScaler(self.target_tensor_irreps)
+            if target_method == "gated_tp"
+            else LocalTensorScaler(self.target_tensor_irreps.dim)
+        )
 
     def forward(self, graph: AtomicGraph) -> dict[PropertyKey, torch.Tensor]:
         # pre-compute some things
@@ -842,14 +877,21 @@ class TensorMACE(_BaseTensorMACE):
     props
         the property targeted by the model, set to "tensor"
     target_method
-        determine how to reconstruct the target tensor, either by tensor product if
-        speherical tensor contains "0o", "1e", "2o",.. etc, or direct otherwise
+        how to reconstruct the target tensor: ``"gated_tp"`` is equivariant and
+        should be used for new models, together with
+        :class:`~graph_pes.models.IsotropicTensorOffset` (not
+        :class:`~graph_pes.models.LearnableTensorOffset`). ``"tensor_product"``
+        and ``"direct"`` are not equivariant and are kept to load existing
+        models.
     number_of_tps
-        the number of tensors involved in the tensor product
+        the number of tensors involved in the tensor product. For
+        ``"gated_tp"``, each of the two inputs of the tensor product has
+        ``number_of_tps // 4`` channels of every hidden irrep.
     target_tensor_irreps:
         the irreps of the target tensor
     irrep_tp:
-        the irrep of the tensors involved in the tensor product to reconstruct the target
+        the irrep of the tensors involved in the tensor product to reconstruct the
+        target (not used by ``"gated_tp"``)
 
 
     Examples

@@ -6,6 +6,7 @@ import e3nn.util.jit
 import torch
 import torch.fx
 from e3nn import o3
+from e3nn.nn import Gate
 
 
 class LinearReadOut(o3.Linear):
@@ -382,6 +383,78 @@ class NonLinearTPReadOut(torch.nn.Module):
 
         dim = y.shape[-1] // 2
         return self.tp(y[:, :dim], y[:, dim:])
+
+
+class GatedTPReadOut(torch.nn.Module):
+    """
+    Equivariant readout of a (spherical) tensor from node features.
+
+    The output is the sum of a linear map of the features and a tensor product
+    of two linear maps of the features, using all the irreps that are present.
+    The linear path gives each output irrep (e.g. ``0e`` and ``2e``) access to
+    features of the same irrep, while the tensor product also produces irreps
+    that are absent from the features (e.g. ``1e``). If ``hidden_dim`` is
+    given, the features first pass through a linear layer and a gated
+    non-linearity: non-linear functions act on scalars only.
+
+    Parameters
+    ----------
+    input_irreps
+        The irreps of the input features.
+    output_irreps
+        The irreps of the target tensor.
+    tp_channels
+        The number of channels of each irrep entering the tensor product.
+    hidden_dim
+        The number of channels of the gated non-linearity. If ``None``, the
+        readout contains no non-linearity.
+
+    Examples
+    --------
+
+    >>> readout = GatedTPReadOut("16x0e+16x1o+16x2e", "0e+1e+2e", tp_channels=4)
+    """
+
+    def __init__(
+        self,
+        input_irreps: str | o3.Irreps,
+        output_irreps: str | o3.Irreps,
+        tp_channels: int,
+        hidden_dim: int | None = None,
+    ):
+        super().__init__()
+        features = o3.Irreps(input_irreps)
+        types = [ir for _, ir in features]
+
+        self.nonlinearity: torch.nn.Module = torch.nn.Identity()
+        if hidden_dim is not None:
+            gated = o3.Irreps([(hidden_dim, ir) for ir in types if ir.l > 0])
+            gate = Gate(
+                o3.Irreps(f"{hidden_dim}x0e"),
+                [torch.nn.functional.silu],
+                o3.Irreps(f"{gated.num_irreps}x0e"),
+                [torch.sigmoid],
+                gated,
+            )
+            self.nonlinearity = torch.nn.Sequential(
+                o3.Linear(features, gate.irreps_in), gate
+            )
+            features = gate.irreps_out
+
+        tp_irreps = o3.Irreps([(tp_channels, ir) for ir in types])
+        self.linear = o3.Linear(features, output_irreps)
+        self.left = o3.Linear(features, tp_irreps)
+        self.right = o3.Linear(features, tp_irreps)
+        self.tp = o3.FullyConnectedTensorProduct(
+            tp_irreps, tp_irreps, output_irreps
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x = self.nonlinearity(x)
+        return self.linear(x) + self.tp(self.left(x), self.right(x))
+
+    def __call__(self, x: torch.Tensor) -> torch.Tensor:
+        return super().__call__(x)
 
 
 ReadOut = Union[LinearReadOut, NonLinearReadOut]

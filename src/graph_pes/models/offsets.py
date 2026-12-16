@@ -4,6 +4,7 @@ import warnings
 
 import torch
 from ase.data import atomic_numbers
+from e3nn import o3
 
 from graph_pes.atomic_graph import AtomicGraph, PropertyKey
 from graph_pes.graph_pes_model import GraphPESModel
@@ -322,3 +323,37 @@ this model in the dissociation limit) is not guaranteed to be
 correct. Use a FixedOffset tensor offset model if you require
 and know the reference tensor offsets."""
         )
+
+
+class IsotropicTensorOffset(LearnableTensorOffset):
+    """
+    A learnable per-element offset on the scalar (``0e``) components only.
+
+    An offset on any other component would not rotate with the structure, and
+    so would break equivariance. Targets without a ``0e`` part (e.g. ``"2e"``)
+    receive no offset.
+
+    Parameters
+    ----------
+    irreps
+        The irreps of the target tensor, e.g. ``"0e+1e+2e"``.
+
+    Examples
+    --------
+
+    >>> model = IsotropicTensorOffset("0e+1e+2e")
+    """
+
+    def __init__(self, irreps: str):
+        irreps_ = o3.Irreps(irreps)
+        super().__init__(irreps_.dim)
+        mask = [
+            float(ir == o3.Irrep("0e"))
+            for m, ir in irreps_
+            for _ in range(m * ir.dim)
+        ]
+        self.register_buffer("scalar_mask", torch.tensor(mask))
+
+    def forward(self, graph: AtomicGraph) -> dict[PropertyKey, torch.Tensor]:
+        offsets = self._offsets[graph.Z] * self.scalar_mask
+        return {"tensor": offsets.squeeze()}

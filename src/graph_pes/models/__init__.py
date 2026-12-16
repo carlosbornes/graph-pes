@@ -29,6 +29,7 @@ from .eddp import EDDP
 from .offsets import (
     FixedOffset,
     FixedTensorOffset,
+    IsotropicTensorOffset,
     LearnableOffset,
     LearnableTensorOffset,
 )
@@ -56,6 +57,7 @@ __all__ = [
     "LearnableOffset",
     "FixedTensorOffset",
     "LearnableTensorOffset",
+    "IsotropicTensorOffset",
     "LennardJones",
     "LennardJonesMixture",
     "MACE",
@@ -84,6 +86,7 @@ MODEL_EXCLUSIONS = {
     "LearnableOffset",
     "FixedTensorOffset",
     "LearnableTensorOffset",
+    "IsotropicTensorOffset",
     "AdditionModel",
     "TensorAdditionModel",
     "PairPotential",

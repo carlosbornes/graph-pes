@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Add an equivariant readout for `TensorMACE` (`target_method="gated_tp"`) and
+`IsotropicTensorOffset`.
+
 ## [1.0.2] - 2026-09-22
 
 Correct citation metadata to match the JOSS paper, including the title, authors, affiliations, licence and repository URL.

@@ -21,3 +21,6 @@ Tensor Offset
 
 .. autoclass:: graph_pes.models.LearnableTensorOffset
     :show-inheritance:
+
+.. autoclass:: graph_pes.models.IsotropicTensorOffset
+    :show-inheritance:
